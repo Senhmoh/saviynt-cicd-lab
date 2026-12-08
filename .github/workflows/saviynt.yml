@@ -1,0 +1,125 @@
+name: Saviynt configuration
+
+on:
+  pull_request:
+    branches: [dev, prod]
+  push:
+    branches: [dev, prod]
+  schedule:
+    - cron: "0 5 * * 1-5" # drift check, weekdays 05:00 UTC
+  workflow_dispatch: # manual drift check
+
+permissions:
+  id-token: write # lets azure/login request an OIDC token
+  contents: read
+
+defaults:
+  run:
+    shell: bash # bash -eo pipefail: a failed plan is never hidden by "| tee"
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  KEY_VAULT_NAME: ${{ vars.KEY_VAULT_NAME }}
+  TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+  TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+
+jobs:
+  # 1. Pull request into dev or prod: show exactly what would change. Nothing is applied.
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency: saviynt-${{ github.base_ref }}
+    env:
+      TARGET: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Format and validate
+        run: |
+          terraform fmt -check -recursive
+          terraform validate -no-color
+
+      - name: Terraform plan
+        run: |
+          terraform plan -no-color -var-file="envs/${TARGET}.tfvars" -out=tfplan | tee plan.txt
+
+      - name: Publish plan to the run summary
+        if: always()
+        run: |
+          {
+            echo "## Terraform plan for **${TARGET}**"
+            echo '```'
+            grep -E '^(Plan:|No changes|  # )' plan.txt || true
+            echo '```'
+            echo '<details><summary>Full plan</summary>'
+            echo
+            echo '```'
+            cat plan.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 2. Merge into dev or prod: plan again and apply. The GitHub environment
+  #    "prod" holds the manual approval gate before anything reaches production.
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}
+    concurrency: saviynt-${{ github.ref_name }}
+    env:
+      TARGET: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Terraform plan
+        run: terraform plan -no-color -var-file="envs/${TARGET}.tfvars" -out=tfplan
+
+      - name: Terraform apply
+        run: terraform apply -no-color tfplan
+
+  # 3. Scheduled drift check: compare each environment with its branch.
+  #    Exit code 2 means Saviynt no longer matches the approved code.
+  drift:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [dev, prod]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.target }}
+
+      # The composite action is read from the checked-out branch.
+      - uses: ./.github/actions/prepare
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Drift check
+        run: |
+          set +e
+          terraform plan -no-color -lock=false -detailed-exitcode -var-file="envs/${TARGET}.tfvars" > plan.txt
+          code=$?
+          set -e
+          cat plan.txt
+          if [ "$code" -eq 2 ]; then
+            echo "::error title=Drift detected on ${TARGET}::Saviynt differs from the code on branch ${TARGET}. See the plan in the log."
+            exit 1
+          fi
+          exit "$code"
