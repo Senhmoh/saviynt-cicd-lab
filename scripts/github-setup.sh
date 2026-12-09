@@ -3,7 +3,10 @@
 # on prod) are created BEFORE the dev and prod branches, because pushing a branch
 # triggers the apply job.
 #
-# Usage (from the repository root, after the first push to main or dev):
+# Run it LAST, after hcp-setup.sh and saviynt-secrets.sh: creating the branches
+# starts the pipeline, which needs the secrets.
+#
+# Usage (from the repository root, after the first push to main):
 #   GH_OWNER=my-org GH_REPO=saviynt-cicd-lab PROD_REVIEWER=my-github-login ./scripts/github-setup.sh
 
 set -euo pipefail

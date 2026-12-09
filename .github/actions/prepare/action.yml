@@ -1,20 +1,17 @@
-name: Prepare Terraform for one environment
-description: Log in to Azure with OIDC, read the Saviynt credentials from Key Vault and run terraform init.
-
-inputs:
-  target:
-    description: Environment name (dev or prod). Selects the Key Vault secrets and the state file.
-    required: true
+name: Prepare Terraform
+description: Check the Saviynt credentials are present, install Terraform and run terraform init.
 
 runs:
   using: composite
   steps:
-    - name: Azure login (OIDC, no stored secret)
-      uses: azure/login@v3
-      with:
-        client-id: ${{ env.ARM_CLIENT_ID }}
-        tenant-id: ${{ env.ARM_TENANT_ID }}
-        subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+    - name: Check credentials and HCP Terraform settings
+      shell: bash
+      run: |
+        missing=0
+        for v in TF_VAR_saviynt_url TF_VAR_saviynt_username TF_VAR_saviynt_password TF_TOKEN_app_terraform_io TF_CLOUD_ORGANIZATION TF_WORKSPACE; do
+          if [ -z "${!v:-}" ]; then echo "::error::$v is empty. Check the repository secrets and variables."; missing=1; fi
+        done
+        exit "$missing"
 
     - name: Install Terraform
       uses: hashicorp/setup-terraform@v4
@@ -22,30 +19,6 @@ runs:
         terraform_version: 1.17.3
         terraform_wrapper: false
 
-    - name: Read Saviynt credentials from Key Vault
+    - name: Terraform init (HCP Terraform workspace for this environment)
       shell: bash
-      env:
-        TARGET: ${{ inputs.target }}
-      run: |
-        set -euo pipefail
-        get() { az keyvault secret show --vault-name "$KEY_VAULT_NAME" --name "$1" --query value -o tsv; }
-        url="$(get "saviynt-url-${TARGET}")"
-        user="$(get "saviynt-username-${TARGET}")"
-        pass="$(get "saviynt-password-${TARGET}")"
-        echo "::add-mask::${pass}"
-        {
-          echo "TF_VAR_saviynt_url=${url}"
-          echo "TF_VAR_saviynt_username=${user}"
-          echo "TF_VAR_saviynt_password=${pass}"
-        } >> "$GITHUB_ENV"
-
-    - name: Terraform init (state for this environment)
-      shell: bash
-      env:
-        TARGET: ${{ inputs.target }}
-      run: |
-        terraform init -input=false \
-          -backend-config="resource_group_name=${TFSTATE_RESOURCE_GROUP}" \
-          -backend-config="storage_account_name=${TFSTATE_STORAGE_ACCOUNT}" \
-          -backend-config="container_name=tfstate" \
-          -backend-config="key=saviynt-${TARGET}.tfstate"
+      run: terraform init -input=false

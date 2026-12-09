@@ -4,17 +4,17 @@ variable "env_prefix" {
 }
 
 variable "saviynt_url" {
-  description = "Saviynt tenant URL, e.g. https://mytenant.saviyntcloud.com. Read from Key Vault."
+  description = "Saviynt tenant URL, e.g. https://mytenant.saviyntcloud.com. Read from a GitHub secret."
   type        = string
 }
 
 variable "saviynt_username" {
-  description = "Saviynt API service account. Read from Key Vault."
+  description = "Saviynt API service account. Read from a GitHub secret."
   type        = string
 }
 
 variable "saviynt_password" {
-  description = "Password of the Saviynt API service account. Read from Key Vault."
+  description = "Password of the Saviynt API service account. Read from a GitHub secret."
   type        = string
   sensitive   = true
 }

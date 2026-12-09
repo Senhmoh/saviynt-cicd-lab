@@ -1,4 +1,4 @@
-# Credentials come from Azure Key Vault at run time (TF_VAR_saviynt_*),
+# Credentials come from GitHub secrets at run time (TF_VAR_saviynt_*),
 # never from this repository.
 provider "saviynt" {
   server_url = var.saviynt_url

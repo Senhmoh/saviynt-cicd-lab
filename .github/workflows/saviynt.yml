@@ -10,7 +10,6 @@ on:
   workflow_dispatch: # manual drift check
 
 permissions:
-  id-token: write # lets azure/login request an OIDC token
   contents: read
 
 defaults:
@@ -20,13 +19,8 @@ defaults:
 env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
-  ARM_USE_OIDC: "true"
-  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-  KEY_VAULT_NAME: ${{ vars.KEY_VAULT_NAME }}
-  TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
-  TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+  TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+  TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
 
 jobs:
   # 1. Pull request into dev or prod: show exactly what would change. Nothing is applied.
@@ -36,12 +30,14 @@ jobs:
     concurrency: saviynt-${{ github.base_ref }}
     env:
       TARGET: ${{ github.base_ref }}
+      TF_WORKSPACE: saviynt-${{ github.base_ref }}
+      TF_VAR_saviynt_url: ${{ github.base_ref == 'prod' && secrets.SAVIYNT_URL_PROD || secrets.SAVIYNT_URL_DEV }}
+      TF_VAR_saviynt_username: ${{ github.base_ref == 'prod' && secrets.SAVIYNT_USERNAME_PROD || secrets.SAVIYNT_USERNAME_DEV }}
+      TF_VAR_saviynt_password: ${{ github.base_ref == 'prod' && secrets.SAVIYNT_PASSWORD_PROD || secrets.SAVIYNT_PASSWORD_DEV }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/prepare
-        with:
-          target: ${{ env.TARGET }}
 
       - name: Format and validate
         run: |
@@ -77,12 +73,14 @@ jobs:
     concurrency: saviynt-${{ github.ref_name }}
     env:
       TARGET: ${{ github.ref_name }}
+      TF_WORKSPACE: saviynt-${{ github.ref_name }}
+      TF_VAR_saviynt_url: ${{ github.ref_name == 'prod' && secrets.SAVIYNT_URL_PROD || secrets.SAVIYNT_URL_DEV }}
+      TF_VAR_saviynt_username: ${{ github.ref_name == 'prod' && secrets.SAVIYNT_USERNAME_PROD || secrets.SAVIYNT_USERNAME_DEV }}
+      TF_VAR_saviynt_password: ${{ github.ref_name == 'prod' && secrets.SAVIYNT_PASSWORD_PROD || secrets.SAVIYNT_PASSWORD_DEV }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/prepare
-        with:
-          target: ${{ env.TARGET }}
 
       - name: Terraform plan
         run: terraform plan -no-color -var-file="envs/${TARGET}.tfvars" -out=tfplan
@@ -101,6 +99,10 @@ jobs:
         target: [dev, prod]
     env:
       TARGET: ${{ matrix.target }}
+      TF_WORKSPACE: saviynt-${{ matrix.target }}
+      TF_VAR_saviynt_url: ${{ matrix.target == 'prod' && secrets.SAVIYNT_URL_PROD || secrets.SAVIYNT_URL_DEV }}
+      TF_VAR_saviynt_username: ${{ matrix.target == 'prod' && secrets.SAVIYNT_USERNAME_PROD || secrets.SAVIYNT_USERNAME_DEV }}
+      TF_VAR_saviynt_password: ${{ matrix.target == 'prod' && secrets.SAVIYNT_PASSWORD_PROD || secrets.SAVIYNT_PASSWORD_DEV }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,8 +110,6 @@ jobs:
 
       # The composite action is read from the checked-out branch.
       - uses: ./.github/actions/prepare
-        with:
-          target: ${{ env.TARGET }}
 
       - name: Drift check
         run: |

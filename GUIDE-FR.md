@@ -1,196 +1,211 @@
-# Lab CI/CD Saviynt : mes étapes (PC Deloitte)
+# Lab CI/CD Saviynt : mes étapes (sans Azure)
 
-**Principe :** je ne lance rien depuis le terminal du PC Deloitte. Je fais tout dans **Azure Cloud Shell**, un terminal Linux dans le navigateur. Avantages :
-- git, GitHub CLI, Azure CLI et Terraform y sont déjà installés ;
-- je suis déjà connecté à Azure ;
-- le proxy Deloitte ne bloque pas les commandes, puisqu'elles tournent dans Azure et pas sur mon PC.
+**Ce qui change :** plus d'Azure.
+- Les identifiants Saviynt vont dans les **secrets GitHub**.
+- La mémoire de Terraform (le state) va dans **HCP Terraform**, gratuit.
+- Le pipeline et les démos restent exactement les mêmes.
 
-Durée : environ 2 heures. Je coche au fur et à mesure.
+**Où je travaille :** dans **Azure Cloud Shell** (portail Azure, icône `>_`, mode **Bash**). Je n'ai besoin d'aucun droit Azure : je m'en sers seulement comme terminal, parce que git, gh et terraform y sont déjà installés. Je ne lance rien dans PowerShell sur le PC Deloitte.
 
----
+⚠️ La session Cloud Shell est éphémère : après 20 minutes sans activité, tout est effacé. Dans ce cas, je reprends à l'étape 2 (reconnexion GitHub), puis je fais `gh repo clone senhmoh/saviynt-cicd-lab && cd saviynt-cicd-lab`.
 
-## Étape 1. Changer le mot de passe du compte API (10 min)
-
-L'ancien mot de passe a été exposé sur une photo et dans l'historique du terminal : il est grillé.
-
-- [ ] Dans Saviynt : **Admin > Users**, ouvrir `svc_terraform_lab` et définir un nouveau mot de passe.
-- [ ] Choisir un mot de passe long (20 caractères ou plus), avec **seulement des lettres, des chiffres et `-` ou `_`**. Les caractères comme `^ | " ' & % ! < >` posent des problèmes dans les terminaux.
-- [ ] Le noter **uniquement** dans un gestionnaire de mots de passe. Pas dans une commande, pas sur une photo, pas dans un chat.
-- [ ] Toujours dans Saviynt, vérifier que **Settings > API > « Restrict API access based on SAV Role »** est **désactivé**. Sinon, erreur 412 plus tard.
-- [ ] Si d'autres personnes utilisent le tenant `deloittemsp-partner`, les prévenir que des objets `LAB_DEV_*` et `LAB_PRD_*` vont y être créés.
+Durée : environ 1 h 30.
 
 ---
 
-## Étape 2. Ouvrir Azure Cloud Shell (5 min)
+## Étape 1. Nouveau tenant Saviynt : le compte API (15 min)
 
-- [ ] Aller sur **portal.azure.com** et cliquer sur l'icône **`>_`** en haut de la page.
-- [ ] Choisir **Bash**, pas PowerShell.
-- [ ] S'il demande un stockage, choisir **« No storage account required »**.
-  - Attention : la session se ferme après 20 minutes sans activité, et les fichiers non poussés sur GitHub sont alors perdus.
-- [ ] Vérifier l'abonnement :
-  ```bash
-  az account show --query "{abonnement:name, id:id}" -o table
-  ```
-  Si ce n'est pas le bon : `az account set --subscription "<nom ou id>"`.
-- [ ] Vérifier mes droits (il faut **Owner** ou **User Access Administrator**) :
-  ```bash
-  az role assignment list --assignee "$(az ad signed-in-user show --query id -o tsv)" --all --query "[].roleDefinitionName" -o tsv
-  ```
-- [ ] Tester si j'ai le droit de créer une app registration :
-  ```bash
-  az ad app create --display-name test-droits-lab --query appId -o tsv
-  ```
-  - Si un identifiant s'affiche, c'est bon. Je supprime l'app de test : `az ad app delete --id <identifiant affiché>`.
-  - Si c'est refusé, **je m'arrête** et je demande à l'IT, soit le droit, soit qu'ils créent l'app pour moi.
+- [ ] Sur le nouveau tenant, créer l'utilisateur `svc_terraform_lab`, avec un mot de passe long composé **seulement de lettres, de chiffres, `-` et `_`**. Je le garde dans un gestionnaire de mots de passe, jamais dans une commande, une photo ou un chat.
+- [ ] Lui donner un rôle SAV avec accès API. Sur un sandbox : `ROLE_ADMIN`.
+- [ ] Dans **Settings > API**, vérifier que **« Restrict API access based on SAV Role »** est **désactivé**. Sinon, j'aurai l'erreur 412.
+- [ ] Vérifier que le tenant n'accepte pas l'API uniquement depuis certaines adresses IP. Sinon, GitHub sera bloqué.
+- [ ] Noter l'URL du tenant, par exemple `https://xxxx.saviyntcloud.com`.
 
 ---
 
-## Étape 3. Tester la connexion API Saviynt (5 min)
+## Étape 2. Cloud Shell et GitHub (5 min)
 
-Le mot de passe est demandé sans s'afficher et n'apparaît pas dans l'historique.
-
-```bash
-read -rp "Login Saviynt : " SAV_USER
-read -rsp "Mot de passe Saviynt : " SAV_PASS; echo
-curl -s -X POST "https://deloittemsp-partner.saviyntcloud.com/ECM/api/login" \
-  -H "Content-Type: application/json" \
-  -d "{\"username\":\"${SAV_USER}\",\"password\":\"${SAV_PASS}\"}" \
-  | grep -q access_token && echo "OK : connexion API Saviynt reussie" || echo "ECHEC"
-unset SAV_PASS
-```
-
-- [ ] ✅ J'obtiens **OK**.
-- [ ] Si j'obtiens **ECHEC** :
-  - vérifier le login et le mot de passe ;
-  - vérifier que le compte n'est pas verrouillé ;
-  - vérifier si le tenant limite l'API à certaines adresses IP. Si oui, demander à lever la restriction sur le sandbox, sinon GitHub sera bloqué aussi.
-
----
-
-## Étape 4. Mettre le kit dans Cloud Shell (5 min)
-
-- [ ] Dans la barre de Cloud Shell : **Manage files > Upload**, puis choisir `saviynt-cicd-lab.zip`.
-- [ ] Puis :
-  ```bash
-  cd ~ && unzip -o saviynt-cicd-lab.zip && cd saviynt-cicd-lab
-  chmod +x scripts/*.sh
-  ls
-  ```
-  ✅ Je vois `README.md`, `main.tf`, `scripts`, etc.
-
----
-
-## Étape 5. Se connecter à GitHub et créer le repo (15 min)
-
-- [ ] Connexion GitHub :
+- [ ] Ouvrir Cloud Shell en **Bash**.
+- [ ] Se connecter à GitHub :
   ```bash
   gh auth login
   ```
-  Répondre **GitHub.com**, puis **HTTPS**, puis **Yes**, puis **Login with a web browser**. Copier le code affiché et l'entrer sur la page github.com/login/device dans mon navigateur.
-- [ ] Si j'utilise l'org GitHub Deloitte avec SSO : sur la page de validation, cliquer sur **Authorize** à côté de l'org.
-- [ ] Mon identité Git :
+  Répondre **GitHub.com**, **HTTPS**, **Yes**, puis **Login with a web browser**. Entrer le code affiché sur github.com/login/device.
+- [ ] Définir mon identité Git (je remplace par mon nom et l'email de mon compte GitHub) :
   ```bash
-  git config --global user.name "Mohammed Senhaji"
+  git config --global user.name "<mon nom>"
   git config --global user.email "<mon email GitHub>"
   ```
-- [ ] Créer le repo. Remplacer `<owner>` par l'org Deloitte ou mon login GitHub. L'org Deloitte est préférable : l'approbation sur prod n'existe pas sur un repo privé gratuit.
-  ```bash
-  git init -b main
-  git add .
-  git commit -m "Saviynt CI/CD lab"
-  gh repo create <owner>/saviynt-cicd-lab --private --source . --push
-  ```
-  ✅ Le repo apparaît sur GitHub avec tous les fichiers.
-
-Si l'org Deloitte bloque les actions externes, il faudra qu'un admin autorise `azure/login` et `hashicorp/setup-terraform`.
 
 ---
 
-## Étape 6. Préparer Azure (15 min)
+## Étape 3. Mettre le nouveau kit dans le repo (10 min)
+
+Le repo `senhmoh/saviynt-cicd-lab` existe déjà, mais avec l'ancienne version (Azure). Je la remplace.
+
+- [ ] Uploader le nouveau `saviynt-cicd-lab.zip` : barre de Cloud Shell > **Manage files > Upload**.
+- [ ] Puis lancer :
+  ```bash
+  cd ~ && rm -rf nouveau saviynt-cicd-lab
+  unzip -q saviynt-cicd-lab.zip -d nouveau
+  gh repo clone senhmoh/saviynt-cicd-lab && cd saviynt-cicd-lab
+  git rm -rq .
+  cp -r ../nouveau/saviynt-cicd-lab/. .
+  chmod +x scripts/*.sh
+  git add -A && git commit -m "Remove Azure: GitHub secrets and HCP Terraform" && git push
+  ls scripts
+  ```
+  ✅ Je vois `github-setup.sh`, `hcp-setup.sh` et `saviynt-secrets.sh`. Il n'y a plus de `azure-setup.sh`.
+
+---
+
+## Étape 4. Tester la connexion API au nouveau tenant (5 min)
+
+Remplacer `<url-du-tenant>` par l'URL notée à l'étape 1, sans `/` à la fin.
 
 ```bash
-GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab ./scripts/azure-setup.sh
+SAV_URL="<url-du-tenant>"
+read -rp "Login Saviynt : " SAV_USER
+read -rsp "Mot de passe Saviynt : " SAV_PASS; echo
+curl -s -X POST "${SAV_URL}/ECM/api/login" -H "Content-Type: application/json" \
+  -d "{\"username\":\"${SAV_USER}\",\"password\":\"${SAV_PASS}\"}" \
+  | grep -q access_token && echo "OK : connexion API Saviynt reussie" || echo "ECHEC"
 ```
 
-- [ ] Le script fait une pause de 60 secondes, c'est normal.
-- [ ] Il demande ensuite l'URL (`https://deloittemsp-partner.saviyntcloud.com`), le login et le **nouveau** mot de passe. Le mot de passe ne s'affiche pas quand je le tape.
-- [ ] À la fin, je **copie le résumé** (noms du Key Vault, du stockage, App ID) dans mes notes : il me servira pour le nettoyage.
-
-✅ C'est bon si :
-- sur GitHub, **Settings > Secrets and variables > Actions > Variables** montre 6 variables ;
-- dans le portail Azure, le groupe `rg-saviynt-cicd-lab` contient un storage account et un Key Vault.
+- [ ] ✅ J'obtiens **OK**. Si j'obtiens **ECHEC**, je vérifie le login et le mot de passe, que le compte n'est pas verrouillé, et la restriction par IP.
 
 ---
 
-## Étape 7. Préparer GitHub (10 min)
+## Étape 5. Tester Terraform directement contre Saviynt (10 min)
+
+Ce test vérifie que le code et le provider marchent sur le nouveau tenant, avant de toucher au pipeline. Je reste dans la même session que l'étape 4.
 
 ```bash
-GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab PROD_REVIEWER=<mon-login-github> ./scripts/github-setup.sh
+cd ~/saviynt-cicd-lab
+printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
+cp catalog/hr_portal.tf.example hr_portal.tf
+export TF_VAR_saviynt_url="$SAV_URL" TF_VAR_saviynt_username="$SAV_USER" TF_VAR_saviynt_password="$SAV_PASS"
+terraform init
+terraform plan -var env_prefix=LAB_TEST
+```
+
+- [ ] ✅ J'obtiens **« Plan: 3 to add »**.
+- [ ] Optionnel, pour valider aussi la création réelle (et donc l'erreur 412) :
+  ```bash
+  terraform apply -var env_prefix=LAB_TEST
+  ```
+  Je tape `yes`. `LAB_TEST_HR_PORTAL` apparaît dans Saviynt. Il faudra le supprimer à la main à la fin du lab.
+- [ ] **Nettoyage obligatoire** avant de continuer :
+  ```bash
+  rm -rf .terraform .terraform.lock.hcl terraform.tfstate* backend_override.tf hr_portal.tf
+  unset SAV_PASS TF_VAR_saviynt_password
+  git status
+  ```
+  ✅ La dernière commande affiche « working tree clean ».
+
+---
+
+## Étape 6. HCP Terraform : compte, workspaces, token (15 min)
+
+- [ ] Créer un compte gratuit sur **app.terraform.io**, puis une **organisation** (par exemple `senhmoh-lab`). S'il propose de créer un workspace, je refuse : le script s'en charge.
+- [ ] Créer un token : avatar en haut à droite > **Account settings > Tokens > Create an API token**, durée 30 jours. Je le copie : il ne s'affiche qu'une fois.
+- [ ] Dans Cloud Shell, lancer le script (en remplaçant le nom de l'organisation) :
+  ```bash
+  cd ~/saviynt-cicd-lab
+  HCP_ORG=<nom-de-mon-org-hcp> GH_OWNER=senhmoh GH_REPO=saviynt-cicd-lab ./scripts/hcp-setup.sh
+  ```
+  Je colle le token quand il le demande. Il ne s'affiche pas.
+
+✅ Le script affiche « Workspace saviynt-dev created » et « Workspace saviynt-prod created ». Dans HCP Terraform, les deux workspaces sont en **Execution mode: Local**.
+
+---
+
+## Étape 7. Mettre les identifiants Saviynt dans GitHub (5 min)
+
+```bash
+GH_OWNER=senhmoh GH_REPO=saviynt-cicd-lab ./scripts/saviynt-secrets.sh
+```
+
+- [ ] Le script demande l'URL, le login et le mot de passe pour dev. Le mot de passe ne s'affiche pas.
+- [ ] À la question « Use the same tenant and account for prod? », j'appuie sur **Entrée**, ce qui veut dire oui.
+
+✅ Sur GitHub, dans **Settings > Secrets and variables > Actions** :
+- 7 secrets : `TF_API_TOKEN`, puis `SAVIYNT_URL`, `SAVIYNT_USERNAME` et `SAVIYNT_PASSWORD`, chacun en version `_DEV` et `_PROD` ;
+- 1 variable : `TF_CLOUD_ORGANIZATION`.
+
+Si le mot de passe Saviynt change un jour, je relance simplement ce script.
+
+---
+
+## Étape 8. Branches, approbation prod, protections (10 min)
+
+À faire **en dernier** : ce script démarre le pipeline.
+
+```bash
+GH_OWNER=senhmoh GH_REPO=saviynt-cicd-lab PROD_REVIEWER=senhmoh ./scripts/github-setup.sh
 ```
 
 - [ ] Dans l'onglet **Actions** du repo, deux exécutions démarrent :
   - celle de `dev` doit finir en vert avec **« No changes »** ;
   - celle de `prod` affiche **« Waiting for review »** : je clique sur **Review deployments**, je coche `prod`, puis **Approve**. Elle doit finir en vert.
 
-✅ Si les deux sont vertes, toute la chaîne marche : connexion Azure sans mot de passe, Key Vault, state et login Saviynt.
+✅ Si les deux sont vertes, toute la chaîne marche : secrets GitHub, HCP Terraform et login Saviynt.
+
+Si le script affiche une erreur sur les environnements ou la protection des branches, c'est que le repo est privé sur un compte gratuit. Je le passe en public (**Settings > General > Change visibility > Public**), puis je relance le script. Le repo ne contient aucun secret.
 
 ---
 
-## Étape 8. Répéter la démo seul (30 min)
-
-Je reste dans Cloud Shell, dans le dossier `~/saviynt-cicd-lab`. Si la session s'est fermée, je fais `gh repo clone <owner>/saviynt-cicd-lab && cd saviynt-cicd-lab`.
+## Étape 9. Répéter la démo seul (30 min)
 
 ### Démo 1. Créer HR Portal en DEV
 ```bash
-git fetch origin && git switch dev && git pull
+cd ~/saviynt-cicd-lab && git fetch origin && git switch dev && git pull
 git switch -c feature/hr-portal
 cp catalog/hr_portal.tf.example hr_portal.tf
 git add hr_portal.tf && git commit -m "Onboard HR Portal"
 git push -u origin feature/hr-portal
 gh pr create --base dev --title "Onboard HR Portal" --body "Lab demo"
 ```
-- [ ] Sur GitHub, j'ouvre la PR, puis l'exécution **plan**. Le **Summary** affiche **« Plan: 3 to add »**.
-- [ ] Je clique sur **Merge pull request**. L'exécution **apply** se lance sur dev.
-- [ ] Dans Saviynt, **Admin > Security Systems** : `LAB_DEV_HR_PORTAL` est là.
+- [ ] Dans la PR, j'ouvre l'exécution **plan** : le **Summary** affiche **« Plan: 3 to add »**.
+- [ ] Je clique sur **Merge pull request** : l'apply se lance sur dev.
+- [ ] Dans Saviynt, `LAB_DEV_HR_PORTAL` est là.
 
 ### Démo 2. Passer en PRD avec approbation
 ```bash
 gh pr create --base prod --head dev --title "Promote HR Portal to PRD" --body "Lab demo"
 ```
-- [ ] Le plan montre les 3 mêmes objets, nommés `LAB_PRD_HR_PORTAL`.
+- [ ] Le plan montre 3 objets nommés `LAB_PRD_HR_PORTAL`.
 - [ ] Je merge, puis **Review deployments > Approve**.
 - [ ] Dans Saviynt, `LAB_PRD_HR_PORTAL` est là.
 
 ### Démo 3. Une modification
 ```bash
 git switch dev && git pull && git switch -c feature/hr-group
-nano hr_portal.tf     # enlever les # devant le bloc hr_group, puis Ctrl+O, Entrée, Ctrl+X
+nano hr_portal.tf     # enlever les # du bloc hr_group, puis Ctrl+O, Entrée, Ctrl+X
 git commit -am "Add HR Group" && git push -u origin feature/hr-group
 gh pr create --base dev --title "Add HR Group" --body "Lab demo"
 ```
-- [ ] Le plan affiche **« 1 to add »**. Je merge, puis je refais la démo 2 pour passer en prod.
+- [ ] Le plan affiche **« 1 to add »**. Je merge, puis je refais la démo 2.
 
 ### Démo 4. Le drift
 - [ ] Dans Saviynt, je modifie la **description** de l'endpoint `LAB_DEV_HR_PORTAL`.
 - [ ] Sur GitHub : **Actions > Saviynt configuration > Run workflow**, sur la branche `dev`.
-- [ ] Le job **drift (dev)** échoue avec **« Drift detected »**, et le log montre la description modifiée.
+- [ ] Le job **drift (dev)** échoue avec **« Drift detected »** et montre la modification.
 
-⚠️ Je ne supprime jamais un bloc `resource` d'un fichier `.tf` : le provider ne sait pas supprimer, et l'apply planterait.
+⚠️ Je ne supprime jamais un bloc `resource`. Le provider ne sait pas supprimer : l'apply planterait.
 
 ---
 
-## Étape 9. La démo devant mon manager (10 à 15 min)
+## Étape 10. La démo devant mon manager
 
-1. **Le schéma du README :** qui parle à qui.
+1. **Le schéma du README :** GitHub, puis Actions, puis Terraform, puis Saviynt, avec les secrets dans GitHub et le state dans HCP.
 2. **Démo 1 :** le plan dans la PR (on approuve une liste exacte de changements), puis l'objet dans Saviynt.
 3. **Démo 2 :** l'approbation obligatoire avant la prod.
 4. **Démo 4 :** l'alerte quand quelqu'un modifie Saviynt à la main.
 5. **Pour conclure :**
-   - aucun mot de passe dans GitHub ;
+   - aucun mot de passe dans le code ni dans les logs ;
    - tout est tracé ;
-   - le même fichier a été déployé en DEV puis en PRD.
-
-Je prépare les démos 1 et 2 avant la réunion, avec les onglets ouverts : chaque exécution prend 1 à 2 minutes.
+   - chez un client, les secrets GitHub seraient remplacés par un coffre (Key Vault, HashiCorp Vault) avec OIDC.
 
 ---
 
@@ -198,26 +213,21 @@ Je prépare les démos 1 et 2 avant la réunion, avec les onglets ouverts : chaq
 
 | Message | Quoi faire |
 |---|---|
-| `AADSTS70021` ou `AADSTS700213` | Le message montre le « subject » envoyé par GitHub. Relancer l'étape 6 avec `OIDC_SUBJECT_PREFIX=<début du subject, avant :pull_request ou :environment>` devant la commande. |
-| `403 Forbidden` (Key Vault ou stockage) | Les droits Azure mettent quelques minutes à s'appliquer. Attendre 5 min, puis **Re-run jobs**. |
+| `... is empty. Check the repository secrets and variables.` | Un secret manque : relancer l'étape 6 ou l'étape 7. |
+| `Invalid workspace selection` ou `failed to find workspace` | Workspace absent ou mauvais nom d'organisation : relancer l'étape 6. |
+| `401` depuis app.terraform.io | Token HCP expiré ou faux : en créer un nouveau, puis relancer l'étape 6. |
+| Le plan tourne dans HCP et réclame des variables | Le workspace n'est pas en mode Local : relancer l'étape 6. |
 | `412 Precondition Failed` | Désactiver « Restrict API access based on SAV Role » dans Saviynt. |
-| `401` côté Saviynt | Mauvais login ou mot de passe dans le Key Vault. Les corriger dans le portail : Key Vault > Secrets > `saviynt-password-dev` et `saviynt-password-prod` > New version. |
-| `Error acquiring the state lock` | Une autre exécution tourne. Attendre qu'elle finisse. |
-| L'apply prod n'attend pas d'approbation | Repo privé sur un compte gratuit : utiliser l'org Deloitte. |
-| Une action « not allowed » | L'org GitHub bloque les actions externes : demander à un admin. |
-| Cloud Shell s'est fermé | Rouvrir, puis `gh repo clone <owner>/saviynt-cicd-lab && cd saviynt-cicd-lab`. |
+| `401` côté Saviynt | Mauvais identifiants : relancer l'étape 7. |
+| `Error acquiring the state lock` | Une autre exécution tourne : attendre qu'elle finisse. |
+| L'apply prod n'attend pas d'approbation | Repo privé sur un compte gratuit : passer le repo en public (voir étape 8). |
 
-Si une erreur n'est pas dans la liste, j'envoie le log complet de l'étape qui a échoué. **Je vérifie qu'il ne contient aucun mot de passe** avant de l'envoyer.
+Si l'erreur n'est pas dans la liste, j'envoie le log de l'étape qui a échoué, **après avoir vérifié qu'il ne contient ni mot de passe ni token**.
 
 ---
 
-## Étape 10. Nettoyer après le lab
+## Étape 11. Nettoyer après le lab
 
-- [ ] **Saviynt :** supprimer à la main les objets `LAB_DEV_HR_PORTAL` et `LAB_PRD_HR_PORTAL`, dans cet ordre : entitlement types, puis endpoints, puis security systems. Ensuite, désactiver le compte `svc_terraform_lab`.
-- [ ] **Azure,** dans Cloud Shell, avec les noms du résumé de l'étape 6 :
-  ```bash
-  az group delete -n rg-saviynt-cicd-lab --yes
-  az keyvault purge -n <nom-du-key-vault>
-  az ad app delete --id <AZURE_CLIENT_ID>
-  ```
-- [ ] **GitHub :** `gh repo delete <owner>/saviynt-cicd-lab`.
+- [ ] **Saviynt :** supprimer à la main `LAB_DEV_HR_PORTAL`, `LAB_PRD_HR_PORTAL` et `LAB_TEST_HR_PORTAL` (si je l'ai créé), dans cet ordre : entitlement types, puis endpoints, puis security systems. Ensuite, désactiver `svc_terraform_lab`.
+- [ ] **HCP Terraform :** supprimer les workspaces `saviynt-dev` et `saviynt-prod`, puis révoquer le token.
+- [ ] **GitHub :** `gh repo delete senhmoh/saviynt-cicd-lab`.

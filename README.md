@@ -1,6 +1,6 @@
 # Saviynt CI/CD lab
 
-An end-to-end lab that manages Saviynt configuration as code. A change goes from a pull request in GitHub, through a GitHub Actions pipeline, to a Saviynt tenant, with approvals, secrets in Azure Key Vault, Terraform state in Azure Storage and a nightly drift check.
+An end-to-end lab that manages Saviynt configuration as code. A change goes from a pull request in GitHub, through a GitHub Actions pipeline, to a Saviynt tenant, with reviews, a production approval, encrypted secrets and a daily drift check.
 
 The lab onboards a small disconnected application, **HR Portal**, first in DEV, then in PRD, and shows a change, a production approval and drift detection.
 
@@ -8,9 +8,8 @@ The lab onboards a small disconnected application, **HR Portal**, first in DEV, 
 flowchart LR
     E[Engineer] -->|pull request| GH[GitHub repository<br/>branches dev / prod]
     GH --> GA[GitHub Actions]
-    GA -->|OIDC, no secret| AZ[Microsoft Entra ID]
-    GA -->|read credentials| KV[Azure Key Vault]
-    GA -->|state + lock| ST[Azure Storage<br/>one state per env]
+    S[GitHub secrets<br/>Saviynt credentials] --> GA
+    GA -->|state + lock| HCP[HCP Terraform<br/>workspaces saviynt-dev / saviynt-prod]
     GA -->|terraform plan / apply| TF[Terraform +<br/>Saviynt provider]
     TF -->|REST API| SAV[Saviynt sandbox tenant<br/>LAB_DEV_* / LAB_PRD_*]
     R[Approver] -->|approve prod| GA
@@ -25,7 +24,16 @@ flowchart LR
 | Merge into `prod` | `apply` | Waits for a named approver in the GitHub environment `prod`, then applies to PRD. |
 | Weekdays 05:00 UTC, or manual run | `drift` | Compares each environment with its branch and fails if someone changed Saviynt by hand. |
 
-Single sandbox tenant: DEV and PRD objects live side by side on the same tenant, separated by a prefix (`LAB_DEV_` and `LAB_PRD_`). On a real project, each environment is its own tenant with its own API account.
+**Where things live**
+
+| What | Where | Why |
+|---|---|---|
+| Saviynt configuration | Terraform files in this repository | Versioned, reviewed, identical across environments |
+| Saviynt URL, username, password | GitHub repository secrets | Encrypted, never in the code or the logs |
+| Terraform state (what Terraform created) and lock | HCP Terraform, free tier, one workspace per environment | Shared memory between runs, no two runs at the same time |
+| Plans and applies | GitHub Actions runners | The workspaces use the "local" execution mode |
+
+Single sandbox tenant: DEV and PRD objects live side by side on the same tenant, separated by a prefix (`LAB_DEV_` and `LAB_PRD_`). On a real project, each environment is its own tenant with its own API account, and the secrets would typically sit in a vault (Azure Key Vault, HashiCorp Vault) reached through OIDC.
 
 ---
 
@@ -33,21 +41,22 @@ Single sandbox tenant: DEV and PRD objects live side by side on the same tenant,
 
 ```
 .
-├── versions.tf                 Terraform and provider versions, azurerm backend
-├── provider.tf                 Saviynt provider (credentials from Key Vault)
+├── versions.tf                  Terraform and provider versions, HCP Terraform state
+├── provider.tf                  Saviynt provider (credentials from GitHub secrets)
 ├── variables.tf
-├── main.tf                     shared locals; one *.tf file per onboarded application
+├── main.tf                      shared locals; one *.tf file per onboarded application
 ├── envs/
-│   ├── dev.tfvars              env_prefix = "LAB_DEV"
-│   └── prod.tfvars             env_prefix = "LAB_PRD"
+│   ├── dev.tfvars               env_prefix = "LAB_DEV"
+│   └── prod.tfvars              env_prefix = "LAB_PRD"
 ├── catalog/
-│   └── hr_portal.tf.example    the application used in the demo
+│   └── hr_portal.tf.example     the application used in the demo
 ├── .github/
-│   ├── workflows/saviynt.yml   plan / apply / drift
-│   └── actions/prepare/        Azure login, Key Vault secrets, terraform init
+│   ├── workflows/saviynt.yml    plan / apply / drift
+│   └── actions/prepare/         checks, Terraform install, terraform init
 └── scripts/
-    ├── azure-setup.sh          one-time Azure setup
-    └── github-setup.sh         branches, environments, protection
+    ├── hcp-setup.sh             HCP Terraform workspaces + GitHub token secret
+    ├── saviynt-secrets.sh       Saviynt credentials as GitHub secrets
+    └── github-setup.sh          branches, environments, protection
 ```
 
 ---
@@ -57,84 +66,61 @@ Single sandbox tenant: DEV and PRD objects live side by side on the same tenant,
 | Area | What you need |
 |---|---|
 | Saviynt | A **sandbox** tenant on EIC 25.A, 25.B or 25.C, and an admin account to create an API service account |
-| Azure | A subscription where you are Owner or User Access Administrator, and the right to create an app registration in Entra ID (some companies restrict this: ask IT if `az ad app create` fails) |
 | GitHub | An organisation or personal account. Required reviewers and branch protection on a **private** repository need GitHub Team or Enterprise |
-| Your machine | `git`, `az` CLI, `gh` CLI, logged in (`az login`, `gh auth login`) |
+| HCP Terraform | A free account and organisation on app.terraform.io |
+| A terminal | Azure Cloud Shell (Bash) works with no installation: it already has `git`, `gh` and `terraform`. Any Linux or macOS shell with `git`, `gh` and `curl` also works |
 
 Use a sandbox only. Never point this lab at a client tenant.
-
-Allow about two to three hours for the first setup.
 
 ---
 
 ## Step 1. Saviynt: API service account
 
-1. Create a user for the pipeline, for example `svc_terraform_lab`, with a strong password.
+1. Create a user for the pipeline, for example `svc_terraform_lab`, with a long password made of letters, digits, `-` and `_`.
 2. Give it a SAV role that grants API access. On a sandbox, `ROLE_ADMIN` is the simplest. On a client tenant, use a dedicated least-privilege SAV role.
-3. Go to **Settings > API** and make sure **Restrict API access based on SAV Role** is **disabled**. If it is enabled, endpoint creation fails with `412 Precondition Failed`.
-4. If the tenant only accepts API calls from allowed IP addresses, GitHub-hosted runners will be blocked, because their IPs change. Use a self-hosted runner with a fixed IP, or ask for the restriction to be lifted on the sandbox.
-5. Check that the account can log in to the API:
-
-   ```bash
-   curl -s -X POST "https://<tenant>.saviyntcloud.com/ECM/api/login" \
-     -H "Content-Type: application/json" \
-     -d '{"username":"svc_terraform_lab","password":"<password>"}'
-   ```
-
-   The answer must contain an `access_token`.
-
----
+3. Go to **Settings > API** and make sure **Restrict API access based on SAV Role** is **disabled**. Otherwise endpoint creation fails with `412 Precondition Failed`.
+4. If the tenant only accepts API calls from allowed IP addresses, GitHub-hosted runners will be blocked. Lift the restriction on the sandbox, or use a self-hosted runner with a fixed IP.
 
 ## Step 2. GitHub: create the repository
 
-From this folder:
-
 ```bash
-git init -b main
-git add .
-git commit -m "Saviynt CI/CD lab"
+git init -b main && git add . && git commit -m "Saviynt CI/CD lab"
 gh repo create <owner>/saviynt-cicd-lab --private --source . --push
 ```
 
-If your organisation restricts third-party actions, ask an admin to allow `azure/login` and `hashicorp/setup-terraform`.
+## Step 3. HCP Terraform: workspaces and token
 
----
+1. Sign up at app.terraform.io and create an organisation.
+2. Create a user API token: **User settings > Tokens > Create an API token**.
+3. Run:
 
-## Step 3. Azure: state, Key Vault and pipeline identity
+   ```bash
+   HCP_ORG=<hcp-org> GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab ./scripts/hcp-setup.sh
+   ```
+
+   The script creates the workspaces `saviynt-dev` and `saviynt-prod` in local execution mode, stores the token as the GitHub secret `TF_API_TOKEN` and the organisation as the variable `TF_CLOUD_ORGANIZATION`.
+
+## Step 4. Saviynt credentials as GitHub secrets
 
 ```bash
-GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab ./scripts/azure-setup.sh
+GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab ./scripts/saviynt-secrets.sh
 ```
 
-The script asks for the Saviynt URL, username and password, then:
+It asks for the tenant URL, username and password (hidden) and stores them as `SAVIYNT_URL_DEV`, `SAVIYNT_USERNAME_DEV`, `SAVIYNT_PASSWORD_DEV` and the same for `PROD`. Rerun it whenever the tenant, the account or the password changes.
 
-- creates a resource group, a storage account with a `tfstate` container, and a Key Vault;
-- stores the Saviynt credentials in Key Vault as `saviynt-url-<env>`, `saviynt-username-<env>`, `saviynt-password-<env>`;
-- creates an app registration with **federated credentials** for GitHub (OIDC), so the pipeline never holds an Azure secret;
-- gives the pipeline only `Key Vault Secrets User` on the vault, `Storage Blob Data Contributor` on the storage account and `Reader` on the resource group;
-- sets the GitHub repository variables the workflow reads (`AZURE_CLIENT_ID`, `KEY_VAULT_NAME`, and so on). These are identifiers, not secrets.
-
-Repositories created after 15 July 2026 send an OIDC subject with numeric IDs (`repo:owner@123/repo@456:...`). The script reads these IDs with `gh`. For an older repository, run it with `OIDC_SUBJECT_PREFIX=repo:<owner>/<repo>`.
-
----
-
-## Step 4. GitHub: branches, environments, protection
+## Step 5. GitHub: environments, branches, protection
 
 ```bash
 GH_OWNER=<owner> GH_REPO=saviynt-cicd-lab PROD_REVIEWER=<your-github-login> ./scripts/github-setup.sh
 ```
 
-The script:
+It creates the environments `dev` and `prod` (you as required reviewer on `prod`), then the branches `dev` and `prod` (with `dev` as default branch), and protects both branches.
 
-1. creates the environments `dev` and `prod`, with you as required reviewer on `prod`;
-2. creates the branches `dev` and `prod` and makes `dev` the default branch;
-3. protects both branches: changes only through pull requests, and the `plan` check must pass.
-
-Creating the branches triggers a first `apply` on each. Both find **no changes**, which proves that Azure login, Key Vault, state and Saviynt login work. The `prod` run waits for your approval: approve it under **Actions** to test the gate.
+Creating the branches triggers a first `apply` on each. Both must end with **No changes**: that proves the secrets, HCP Terraform and the Saviynt login work. The `prod` run waits for your approval first.
 
 ---
 
-## Step 5. The end-to-end demo
+## Step 6. The end-to-end demo
 
 ### Demo 1. Onboard HR Portal in DEV
 
@@ -147,9 +133,7 @@ git push -u origin feature/hr-portal
 gh pr create --base dev --title "Onboard HR Portal" --body "Lab demo"
 ```
 
-- Open the pull request, then the `plan` run. The run summary shows **Plan: 3 to add**: the security system, the endpoint and the entitlement type, all named `LAB_DEV_HR_PORTAL`.
-- Merge the pull request. The `apply` job runs on DEV.
-- In Saviynt, open **Admin > Security Systems** and **Endpoints**: `LAB_DEV_HR_PORTAL` is there.
+The `plan` run summary shows **Plan: 3 to add**. Merge: the `apply` job creates `LAB_DEV_HR_PORTAL` in Saviynt.
 
 ### Demo 2. Promote to PRD with an approval
 
@@ -157,41 +141,32 @@ gh pr create --base dev --title "Onboard HR Portal" --body "Lab demo"
 gh pr create --base prod --head dev --title "Promote HR Portal to PRD" --body "Lab demo"
 ```
 
-- The `plan` run shows the same 3 objects, this time named `LAB_PRD_HR_PORTAL`.
-- Merge. The `apply` job stops at **Waiting for review**. Approve it.
-- `LAB_PRD_HR_PORTAL` appears in Saviynt. Same code, different environment.
+The plan shows the same 3 objects named `LAB_PRD_HR_PORTAL`. Merge, approve the waiting deployment, and the objects appear in Saviynt.
 
 ### Demo 3. A change flows through
 
-In a new branch from `dev`, uncomment the `hr_group` block in `hr_portal.tf`, open a pull request into `dev`, check **Plan: 1 to add**, merge, then promote to `prod` as in demo 2.
+In a new branch from `dev`, uncomment the `hr_group` block in `hr_portal.tf`, open a pull request into `dev` (**Plan: 1 to add**), merge, then promote to `prod`.
 
 ### Demo 4. Drift detection
 
-1. In Saviynt, edit the endpoint `LAB_DEV_HR_PORTAL` and change its description.
-2. In GitHub, open **Actions > Saviynt configuration > Run workflow**, on branch `dev`.
-3. The `drift (dev)` job fails with **Drift detected**. Its log shows the description change. `drift (prod)` passes.
-4. To fix it, either put the new value in the code through a pull request, or let the next apply on DEV restore the value from the code.
+Change the description of the endpoint `LAB_DEV_HR_PORTAL` in Saviynt, then run **Actions > Saviynt configuration > Run workflow** on `dev`. The `drift (dev)` job fails with **Drift detected** and shows the change.
 
-If no drift shows up, the field you changed is one the provider does not track (for example endpoint owners). Try the description or the display name.
-
-### Talking points for the audience
+### Talking points
 
 | What they see | Why it matters |
 |---|---|
-| The plan in the pull request | Reviewers approve an exact list of changes, not a description |
-| No password anywhere in GitHub | OIDC to Azure, Saviynt credentials only in Key Vault |
+| The plan in the pull request | Reviewers approve an exact list of changes |
+| No password in the code or the logs | Credentials are encrypted GitHub secrets |
 | The same file deployed to DEV then PRD | Environments stay identical |
 | The approval on `prod` | Nothing reaches production without a named approver |
 | The drift alert | Manual changes in Saviynt are caught the next morning |
-| Git history and Actions logs | Who changed what, when, and who approved it |
+| Git history, Actions logs, HCP state versions | Who changed what, when, and who approved it |
 
 ---
 
 ## Removing objects
 
-The Saviynt provider does **not** support destroy for security systems, endpoints, connections, entitlement types and other core objects. If you delete a resource block, the plan shows "to destroy" and the apply fails half-way.
-
-To stop managing an object without deleting it, replace its resource block with a `removed` block:
+The Saviynt provider does **not** support destroy for security systems, endpoints, connections, entitlement types and other core objects. If you delete a resource block, the plan shows "to destroy" and the apply fails half-way. To stop managing an object without deleting it, replace its block with:
 
 ```hcl
 removed {
@@ -203,22 +178,13 @@ removed {
 }
 ```
 
-Then delete the object by hand in Saviynt if needed, following your decommissioning procedure.
-
 ---
 
-## Cleaning up the lab
+## Cleaning up
 
-1. In Saviynt, delete the `LAB_DEV_HR_PORTAL` and `LAB_PRD_HR_PORTAL` objects by hand (entitlement types, endpoints, then security systems).
-2. In Azure:
-
-   ```bash
-   az group delete -n rg-saviynt-cicd-lab --yes
-   az keyvault purge -n <key-vault-name>          # the vault is soft-deleted first
-   az ad app delete --id <AZURE_CLIENT_ID>
-   ```
-
-3. In GitHub: `gh repo delete <owner>/saviynt-cicd-lab`.
+1. Saviynt: delete `LAB_DEV_HR_PORTAL` and `LAB_PRD_HR_PORTAL` by hand (entitlement types, then endpoints, then security systems) and disable the API account.
+2. HCP Terraform: delete the workspaces `saviynt-dev` and `saviynt-prod`, and revoke the API token.
+3. GitHub: `gh repo delete <owner>/saviynt-cicd-lab`.
 
 ---
 
@@ -226,13 +192,14 @@ Then delete the object by hand in Saviynt if needed, following your decommission
 
 | Symptom | Cause and fix |
 |---|---|
-| `AADSTS700213` or `AADSTS70021: No matching federated identity record` | The OIDC subject sent by GitHub does not match a federated credential. The error message shows the subject GitHub sent: add a federated credential with exactly that value, or rerun the Azure script with the right `OIDC_SUBJECT_PREFIX`. |
-| `403 Forbidden` from Key Vault or Storage | Role assignments can take a few minutes to apply. Wait, then rerun the job. |
-| `412 Precondition Failed` when creating the endpoint | **Restrict API access based on SAV Role** is enabled in Saviynt (Settings > API). Disable it. |
-| `401` from Saviynt | Wrong URL, username or password in Key Vault, or the service account is locked. |
-| `Error acquiring the state lock` | Another run is using the same environment. Wait for it to finish. |
-| `Delete not Supported` during apply | A resource block was removed from the code. Restore it, or use a `removed` block (see above). |
-| The `prod` job never waits for approval | Required reviewers are not available on your plan for private repositories, or the environment was created after the first run. |
+| `... is empty. Check the repository secrets and variables.` | A secret or variable is missing. Rerun `hcp-setup.sh` or `saviynt-secrets.sh`. |
+| `Invalid workspace selection` / `failed to find workspace` | The workspace does not exist in HCP Terraform, or `TF_CLOUD_ORGANIZATION` is wrong. Rerun `hcp-setup.sh`. |
+| `401 Unauthorized` from app.terraform.io | The HCP token is invalid or expired. Create a new one and rerun `hcp-setup.sh`. |
+| Plan runs remotely in HCP Terraform and fails on missing variables | The workspace is not in local execution mode. Rerun `hcp-setup.sh`. |
+| `412 Precondition Failed` | **Restrict API access based on SAV Role** is enabled in Saviynt. Disable it. |
+| `401` from Saviynt | Wrong URL, username or password. Rerun `saviynt-secrets.sh`. |
+| `Delete not Supported` during apply | A resource block was removed. Restore it, or use a `removed` block. |
+| The `prod` job never waits for approval | Required reviewers are not available on your plan for private repositories. |
 
 ---
 
@@ -240,8 +207,7 @@ Then delete the object by hand in Saviynt if needed, following your decommission
 
 - Terraform 1.17.3 in the pipeline (the provider needs 1.11 or later)
 - Saviynt provider `saviynt/saviynt` `~> 0.3.11`
-- `azure/login@v3`, `hashicorp/setup-terraform@v4`, `actions/checkout@v7`
+- `hashicorp/setup-terraform@v4`, `actions/checkout@v7`
+- HCP Terraform free tier (500 managed resources; this lab uses fewer than 10)
 
-Check the provider release notes before each new use: the provider changes often.
-
-Sources: [Saviynt Terraform provider](https://github.com/Saviynt/terraform-provider-saviynt), [GitHub OIDC with Azure](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-azure), [azurerm backend](https://developer.hashicorp.com/terraform/language/backend/azurerm).
+Sources: [Saviynt Terraform provider](https://github.com/Saviynt/terraform-provider-saviynt), [HCP Terraform cloud block](https://developer.hashicorp.com/terraform/cli/cloud/settings).

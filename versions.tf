@@ -8,10 +8,9 @@ terraform {
     }
   }
 
-  # Remote state in Azure Blob Storage, one state file per environment.
-  # Storage account, container and key are passed with -backend-config at init time.
-  backend "azurerm" {
-    use_oidc         = true
-    use_azuread_auth = true
-  }
+  # Remote state in HCP Terraform, one workspace per environment
+  # (saviynt-dev, saviynt-prod). Plans and applies still run in GitHub Actions:
+  # the workspaces use the "local" execution mode and only hold the state and the lock.
+  # The organization and workspace come from TF_CLOUD_ORGANIZATION and TF_WORKSPACE.
+  cloud {}
 }
